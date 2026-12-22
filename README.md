@@ -16,6 +16,8 @@ If you want writes, fork it and add them deliberately. Please don't ask this pac
 
 ## Install
 
+Requires Node.js 20 or newer. Node.js 22 or 24 is recommended.
+
 ```bash
 npx printful-mcp
 ```
@@ -54,6 +56,17 @@ The token is read **only** from the environment. It is never accepted as a comma
 
 Every tool is annotated `readOnlyHint: true`.
 
+### Example workflow
+
+After configuring the server, try these prompts in your MCP client:
+
+1. "Which Printful stores can I access?"
+2. "List my draft orders and summarize their statuses."
+3. "Show the variants and artwork for store product 123."
+
+These are example requests, not a live store transcript. The assistant can
+inspect matching data but cannot approve orders or modify products.
+
 ## Configuration
 
 | Variable | Required | Effect |
@@ -73,7 +86,7 @@ It is opt-in rather than default because "where is this order going" is a legiti
 - **Path allowlist.** The base URL is a constant; callers pass a path, never a URL. Paths are matched against an allowlist, and `..`, `//`, backslashes and absolute URLs are refused before any request is made.
 - **No redirect following.** A redirect off `api.printful.com` is an error, not a hop.
 - **Token hygiene.** Read from the environment, never logged, and every outbound string is scrubbed of it as a second line of defence.
-- **Bounded requests.** 15-second timeout, 2 MB response cap, capped backoff on HTTP 429.
+- **Bounded requests.** A 15-second deadline per request attempt, including the response body; a streaming 2 MB decoded-byte cap; and capped backoff on HTTP 429.
 - **Small surface.** Two runtime dependencies: the MCP SDK and Zod.
 
 Found a security problem? See [SECURITY.md](./SECURITY.md) — please use private vulnerability reporting rather than a public issue.
@@ -81,14 +94,15 @@ Found a security problem? See [SECURITY.md](./SECURITY.md) — please use privat
 ## Development
 
 ```bash
-npm install
+npm ci
 npm test     # build + unit tests, no token or network needed
 npm run smoke  # end-to-end against the live API, needs PRINTFUL_TOKEN
 ```
 
-`test/guards.test.mjs` covers the security guards — the path allowlist, traversal
-and absolute-URL refusal, token scrubbing and PII redaction — with no token and
-no network, so CI runs it on every push across Node 18, 20 and 22.
+`test/guards.test.mjs` covers the path allowlist, traversal and absolute-URL
+refusal, token scrubbing and PII redaction. `test/client.test.mjs` uses mocked
+responses to cover streaming size limits, request deadlines, and HTTP 429
+backoff. Neither suite needs a real token or network. CI tests Node 20, 22 and 24.
 
 `scripts/smoke.mjs` speaks real MCP over stdio against the live API: it checks the handshake, the tool list and annotations, a successful call, and that the guardrails actually refuse disallowed paths, traversal attempts, absolute URLs and mutually exclusive arguments.
 
