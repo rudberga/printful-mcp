@@ -83,6 +83,49 @@ export interface GetOptions {
   query?: Record<string, string | number | undefined>;
 }
 
+/** Count decoded-body bytes as they arrive, before allocating an oversized string. */
+async function readBoundedBody(res: Response, path: string): Promise<string> {
+  if (!res.body) return "";
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytes = 0;
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_BYTES) {
+        throw new PrintfulError(
+          scrub(`Response from ${path} exceeded ${MAX_BYTES} bytes. Narrow the request with limit/offset.`),
+          res.status,
+        );
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    complete = true;
+    return chunks.join("");
+  } finally {
+    // Stop reading immediately on failure. Do not await a potentially stalled
+    // cancellation before reporting an error to the caller.
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function retryDelay(header: string | null, attempt: number): number {
+  const fallback = 1000 * (attempt + 1);
+  if (header === null || header.trim() === "") return fallback;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(header) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, Math.min(ms, 10_000)) : fallback;
+}
+
 /** Issue one validated GET against the Printful API and return parsed JSON. */
 export async function get<T = unknown>(
   path: string,
@@ -102,6 +145,7 @@ export async function get<T = unknown>(
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
     let res: Response;
+    let text = "";
     try {
       res = await fetch(url, {
         method: "GET",
@@ -113,8 +157,18 @@ export async function get<T = unknown>(
         signal: controller.signal,
         redirect: "error", // never follow a redirect off api.printful.com
       });
+      if (res.status === 429 && attempt < MAX_RETRIES) {
+        // We won't use this response; release its stream before the next try.
+        if (res.body) void res.body.cancel().catch(() => {});
+      } else {
+        // Keep the same deadline active through the entire response body.
+        text = await readBoundedBody(res, path);
+      }
     } catch (err) {
-      clearTimeout(timer);
+      if (controller.signal.aborted) {
+        throw new PrintfulError(scrub(`Request to ${path} timed out`));
+      }
+      if (err instanceof PrintfulError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       throw new PrintfulError(scrub(`Request to ${path} failed: ${msg}`));
     } finally {
@@ -123,22 +177,10 @@ export async function get<T = unknown>(
 
     // Back off on rate limiting, honouring Retry-After within reason.
     if (res.status === 429 && attempt < MAX_RETRIES) {
-      const retryAfter = Number(res.headers.get("retry-after"));
-      const waitMs = Number.isFinite(retryAfter)
-        ? Math.min(retryAfter * 1000, 10_000)
-        : 1000 * (attempt + 1);
+      const waitMs = retryDelay(res.headers.get("retry-after"), attempt);
       await new Promise((r) => setTimeout(r, waitMs));
       lastError = new PrintfulError("Rate limited by Printful", 429);
       continue;
-    }
-
-    const text = await res.text();
-    if (text.length > MAX_BYTES) {
-      throw new PrintfulError(
-        `Response from ${path} exceeded ${MAX_BYTES} bytes. Narrow the request ` +
-          `with limit/offset.`,
-        res.status,
-      );
     }
 
     let body: unknown;
@@ -146,7 +188,7 @@ export async function get<T = unknown>(
       body = JSON.parse(text);
     } catch {
       throw new PrintfulError(
-        scrub(`Printful returned non-JSON for ${path}: ${text.slice(0, 300)}`),
+        scrub(`Printful returned non-JSON for ${path}`),
         res.status,
       );
     }

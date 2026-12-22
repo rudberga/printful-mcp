@@ -3,6 +3,24 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Enforce the request deadline while reading the response body and count bytes
+  incrementally before retaining an oversized response.
+- Cancel unused rate-limited bodies and honor bounded Retry-After delays,
+  including HTTP-date values and fallback delays when no header is supplied.
+- Avoid including raw non-JSON upstream response text in errors.
+- Synchronize lockfile metadata with the package.
+
+### Changed
+- Declare Node.js 20 as the minimum to match locked dependency requirements;
+  CI checks Node 20, 22 and 24.
+
+### Added
+- Offline regression tests for response-body handling and retry behavior.
+- Example read-only requests in the README.
+
 ## [0.1.1] - 2026-09-23
 
 ### Added
